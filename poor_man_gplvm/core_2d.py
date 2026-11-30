@@ -18,7 +18,7 @@ import poor_man_gplvm.core as core
 
 
 def generate_basis_nd(lengthscale, grid_shape, explained_variance_threshold_basis=0.999,
-                      include_bias=True, basis_type='rbf', custom_kernel=None):
+                      include_bias=True, basis_type='rbf', custom_kernel=None, *, legacy_fourth_root=False):
     '''
     Kronecker-product ND tuning basis from per-dim 1D bases.
 
@@ -37,6 +37,7 @@ def generate_basis_nd(lengthscale, grid_shape, explained_variance_threshold_basi
             include_bias=include_bias,
             basis_type='custom_kernel',
             custom_kernel=custom_kernel,
+            legacy_fourth_root=legacy_fourth_root,
         )
         return tuning_basis
 
@@ -49,6 +50,7 @@ def generate_basis_nd(lengthscale, grid_shape, explained_variance_threshold_basi
             explained_variance_threshold_basis=explained_variance_threshold_basis,
             include_bias=False,
             basis_type=basis_type,
+            legacy_fourth_root=legacy_fourth_root,
         )
         basis_per_dim.append(b_d)
 
@@ -125,6 +127,7 @@ class AbstractGPLVMJump2D(core.AbstractGPLVMJump1D):
         self.smoothness_penalty = smoothness_penalty
 
         # tuning basis — Kronecker of per-dim 1D bases
+        self.legacy_fourth_root = False
         self.basis_type = basis_type
         self.custom_tuning_kernel = custom_tuning_kernel
         self.tuning_basis = generate_basis_nd(
@@ -325,7 +328,8 @@ class AbstractGPLVMJump2D(core.AbstractGPLVMJump1D):
                 tuning_lengthscale, self.grid_shape,
                 self.explained_variance_threshold_basis,
                 include_bias=True, basis_type=self.basis_type,
-                custom_kernel=custom_tuning_kernel_)
+                custom_kernel=custom_tuning_kernel_,
+                legacy_fourth_root=getattr(self, 'legacy_fourth_root', True))
         else:
             tuning_basis = self.tuning_basis
 
@@ -520,6 +524,7 @@ class PoissonGPLVMJump2D(AbstractGPLVMJump2D):
     def __setstate__(self, state):
         self.__dict__.update(state)
         d = object.__getattribute__(self, "__dict__")
+        d.setdefault("legacy_fourth_root", True)
         if "custom_tuning_kernel" not in d:
             d["custom_tuning_kernel"] = None
         if "basis_type" not in d:
@@ -543,6 +548,7 @@ class PoissonGPLVMJump2D(AbstractGPLVMJump2D):
                 include_bias=True,
                 basis_type=getattr(self, "basis_type", "rbf"),
                 custom_kernel=getattr(self, "custom_tuning_kernel", None),
+                legacy_fourth_root=self.legacy_fourth_root,
             )
             d["n_basis"] = d["tuning_basis"].shape[1]
         self._post_unpickle_fixup_transition_cache()

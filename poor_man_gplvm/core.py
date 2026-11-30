@@ -38,7 +38,7 @@ ma_neuron can either be n_neuron, or n_time x n_neuron, which is useful for subs
 # TODO:
 
 
-def generate_basis(lengthscale,n_latent_bin,explained_variance_threshold_basis = 0.999,include_bias=True,basis_type='rbf',custom_kernel=None ):
+def generate_basis(lengthscale,n_latent_bin,explained_variance_threshold_basis = 0.999,include_bias=True,basis_type='rbf',custom_kernel=None, *, legacy_fourth_root=False):
     '''
     if custom_kernel is provided, then use it to generate the basis; lengthscale, n_latent_bin are no longer used
     '''
@@ -49,25 +49,18 @@ def generate_basis(lengthscale,n_latent_bin,explained_variance_threshold_basis =
     if basis_type == 'rbf':
         possible_latent_bin = jnp.arange(n_latent_bin)
         tuning_kernel,log_tuning_kernel = vmap(vmap(lambda x,y: gpk.rbf_kernel(x,y,lengthscale,1.),in_axes=(0,None),out_axes=0),out_axes=1,in_axes=(None,0))(possible_latent_bin,possible_latent_bin)
-        tuning_basis,sing_val,_ = jnp.linalg.svd(tuning_kernel)
-        # filter out basis for numerical instability
-        n_basis = (jnp.cumsum(sing_val / sing_val.sum()) < explained_variance_threshold_basis).sum() + 1 # first dimension that cross the thresh, n below + 1
-        sqrt_eigval=jnp.sqrt(jnp.sqrt(sing_val))
-        tuning_basis = tuning_basis[:,:n_basis] * sqrt_eigval[:n_basis][None,:] 
-    # elif basis_type == 'bspline':
-    #     _,basis_mat_bsp=nmo.basis.BSplineEval(n_basis).evaluate_on_grid(n_latent_bin)
-        # tuning_basis = basis_mat_bsp
     elif basis_type == 'custom_kernel':
         assert custom_kernel is not None, "custom_kernel must be provided when basis_type is custom_kernel"
-        tuning_basis,sing_val,_ = jnp.linalg.svd(custom_kernel)
-        # filter out basis for numerical instability
-        n_basis = (jnp.cumsum(sing_val / sing_val.sum()) < explained_variance_threshold_basis).sum() + 1 # first dimension that cross the thresh, n below + 1
-        sqrt_eigval=jnp.sqrt(jnp.sqrt(sing_val))
-        tuning_basis = tuning_basis[:,:n_basis] * sqrt_eigval[:n_basis][None,:] 
-        
+        tuning_kernel = custom_kernel
+    else:
+        raise ValueError(f"Unknown basis type: {basis_type}")
 
-
-
+    tuning_basis, sing_val, _ = jnp.linalg.svd(tuning_kernel)
+    n_basis = (jnp.cumsum(sing_val / sing_val.sum()) < explained_variance_threshold_basis).sum() + 1
+    scale = jnp.sqrt(sing_val[:n_basis])
+    if legacy_fourth_root:
+        scale = jnp.sqrt(scale)
+    tuning_basis = tuning_basis[:, :n_basis] * scale[None, :]
     if include_bias:
         tuning_basis = jnp.concatenate([jnp.ones((n_latent_bin,1)),tuning_basis],axis=1)
     return tuning_basis
@@ -94,6 +87,7 @@ class AbstractGPLVM1D(ABC):
         self.w_init_mean = w_init_mean
         self.smoothness_penalty = smoothness_penalty
         # generate the basis
+        self.legacy_fourth_root = False
         self.basis_type = basis_type
         self.custom_tuning_kernel = custom_tuning_kernel
         self.tuning_basis = generate_basis(self.tuning_lengthscale, self.n_latent_bin, 
@@ -370,7 +364,8 @@ class AbstractGPLVM1D(ABC):
         if 'tuning_lengthscale' in hyperparam:
             custom_tuning_kernel_ = self.custom_tuning_kernel if hasattr(self, 'custom_tuning_kernel') else None
             tuning_basis = generate_basis(tuning_lengthscale, self.n_latent_bin, 
-                                        self.explained_variance_threshold_basis, include_bias=True, basis_type=self.basis_type, custom_kernel=custom_tuning_kernel_)
+                                        self.explained_variance_threshold_basis, include_bias=True, basis_type=self.basis_type, custom_kernel=custom_tuning_kernel_,
+                                        legacy_fourth_root=getattr(self, 'legacy_fourth_root', True))
         else:
             tuning_basis = self.tuning_basis
         
@@ -493,6 +488,7 @@ class AbstractGPLVMJump1D(ABC):
         self.custom_transition_kernel = custom_transition_kernel
 
         # generate the basis
+        self.legacy_fourth_root = False
         self.basis_type = basis_type
         self.custom_tuning_kernel = custom_tuning_kernel
         self.tuning_basis = generate_basis(
@@ -834,7 +830,8 @@ class AbstractGPLVMJump1D(ABC):
             custom_tuning_kernel_ = self.custom_tuning_kernel if hasattr(self, 'custom_tuning_kernel') else None
             tuning_basis = generate_basis(
                 tuning_lengthscale, self.n_latent_bin, self.explained_variance_threshold_basis,
-                include_bias=True, basis_type=self.basis_type, custom_kernel=custom_tuning_kernel_
+                include_bias=True, basis_type=self.basis_type, custom_kernel=custom_tuning_kernel_,
+                legacy_fourth_root=getattr(self, 'legacy_fourth_root', True),
             )
         else:
             tuning_basis = self.tuning_basis
@@ -979,6 +976,7 @@ class PoissonGPLVMJump1D(AbstractGPLVMJump1D):
         self.__dict__.update(state)
         d = object.__getattribute__(self, "__dict__")
 
+        d.setdefault("legacy_fourth_root", True)
         # Backward-compat defaults (older pickles may not have these)
         if "custom_tuning_kernel" not in d:
             d["custom_tuning_kernel"] = None
@@ -1000,6 +998,7 @@ class PoissonGPLVMJump1D(AbstractGPLVMJump1D):
                 include_bias=True,
                 basis_type=getattr(self, "basis_type", "rbf"),
                 custom_kernel=getattr(self, "custom_tuning_kernel", None),
+                legacy_fourth_root=self.legacy_fourth_root,
             )
             d["n_basis"] = d["tuning_basis"].shape[1]
 
@@ -1179,6 +1178,7 @@ class PoissonGPLVM1D(AbstractGPLVM1D):
         self.__dict__.update(state)
         d = object.__getattribute__(self, "__dict__")
 
+        d.setdefault("legacy_fourth_root", True)
         # Backward-compat defaults (older pickles may not have these)
         if "custom_tuning_kernel" not in d:
             d["custom_tuning_kernel"] = None
@@ -1198,6 +1198,7 @@ class PoissonGPLVM1D(AbstractGPLVM1D):
                 include_bias=True,
                 basis_type=getattr(self, "basis_type", "rbf"),
                 custom_kernel=getattr(self, "custom_tuning_kernel", None),
+                legacy_fourth_root=self.legacy_fourth_root,
             )
             d["n_basis"] = d["tuning_basis"].shape[1]
 
