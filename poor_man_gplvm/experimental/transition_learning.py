@@ -84,7 +84,7 @@ def fit_transition_em(model, y, *, n_iter=20, freeze_tuning=False,
     if set(hp) - {"param_prior_std", "smoothness_penalty"}:
         raise ValueError("Set transition parameters explicitly and configure the tuning basis on the model")
     hp.setdefault("param_prior_std", model.param_prior_std)
-    hp.setdefault("smoothness_penalty", model.smoothness_penalty)
+    hp.setdefault("smoothness_penalty", getattr(model, "smoothness_penalty", 0.0))
     if not freeze_tuning:
         if log_posterior_init is None:
             key = jax.random.PRNGKey(0) if key is None else key
@@ -93,7 +93,7 @@ def fit_transition_em(model, y, *, n_iter=20, freeze_tuning=False,
         if log_position.shape != (len(y), model.n_latent_bin):
             raise ValueError("Initial log position posterior must have shape (time, latent bins)")
         objective = (fit_tuning_helper.poisson_m_step_objective_smoothness
-                     if model.basis_type == 'bspline' else fit_tuning_helper.poisson_m_step_objective)
+                     if getattr(model, 'basis_type', 'rbf') == 'bspline' else fit_tuning_helper.poisson_m_step_objective)
         model.adam_runner, model.opt_state_init_fun = fit_tuning_helper.make_adam_runner(
             objective, m_step_step_size, maxiter=m_step_maxiter, tol=m_step_tol)
         opt_state = model.opt_state_init_fun(params)

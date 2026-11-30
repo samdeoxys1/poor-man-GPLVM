@@ -47,6 +47,8 @@ def test_exact_map_update_includes_initial_edge_and_grid_edges():
         return -np.sum(move * log_kernel) + 4 * log_variance + 2 / v
 
     optimum = minimize_scalar(negative_log_posterior, bounds=(-9, 9), method='bounded')
+    # Archived Poisson fits predate the optional tuning smoothness penalty.
+    del model.smoothness_penalty
     result = fit_transition_em(model, y[:, None], n_iter=2, freeze_tuning=True, n_time_per_chunk=2)
     np.testing.assert_allclose([model.movement_variance, model.p_move_to_jump, model.p_jump_to_move],
                                [np.exp(optimum.x), expected_entry, expected_exit], rtol=1e-5)
