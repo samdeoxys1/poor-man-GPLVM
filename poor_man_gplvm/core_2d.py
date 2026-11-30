@@ -75,7 +75,7 @@ class AbstractGPLVMJump2D(core.AbstractGPLVMJump1D):
 
     def __init__(self, n_neuron, n_latent_bin_per_dim=(50, 50),
                  tuning_lengthscale=5., param_prior_std=1.,
-                 movement_variance=1.,
+                 movement_variance=0.5,
                  explained_variance_threshold_basis=0.999,
                  rng_init_int=123,
                  w_init_variance=1., w_init_mean=0.,
@@ -106,6 +106,7 @@ class AbstractGPLVMJump2D(core.AbstractGPLVMJump1D):
         # broadcast scalar -> per-dim arrays
         self.tuning_lengthscale_per_dim = np.broadcast_to(
             np.atleast_1d(np.asarray(tuning_lengthscale, dtype=float)), (n_dim,)).copy()
+        self.movement_variance_units = "bins_squared"
         self.movement_variance_per_dim = np.broadcast_to(
             np.atleast_1d(np.asarray(movement_variance, dtype=float)), (n_dim,)).copy()
 
@@ -522,7 +523,7 @@ class PoissonGPLVMJump2D(AbstractGPLVMJump2D):
         return state
 
     def __setstate__(self, state):
-        self.__dict__.update(state)
+        super().__setstate__(state)
         d = object.__getattribute__(self, "__dict__")
         d.setdefault("legacy_fourth_root", True)
         if "custom_tuning_kernel" not in d:

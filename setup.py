@@ -29,7 +29,7 @@ except FileNotFoundError:
 
 setup(
     name="poor-man-gplvm",
-    version="0.1.0",
+    version="0.2.0",
     description="A simplified implementation of Gaussian Process Latent Variable Models",
     long_description=long_description,
     long_description_content_type="text/markdown",

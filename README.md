@@ -96,7 +96,7 @@ import matplotlib.pyplot as plt
 
 # initialize model
 n_neuron = 30
-model=pmg.PoissonGPLVMJump1D(n_neuron,n_latent_bin=100,movement_variance=1,tuning_lengthscale=10.) # can modify the hyperparameters
+model=pmg.PoissonGPLVMJump1D(n_neuron,n_latent_bin=100,movement_variance=0.5,tuning_lengthscale=10.) # can modify the hyperparameters
 
 #### additional hyperparameters and their default values
 # param_prior_std=1 (L2 penalty of the weights)
@@ -158,3 +158,9 @@ argsort = sort_to_return[argsort] # this can be used to order the neurons for ra
 
 
 ```
+
+## Movement variance in version 0.2.0
+
+`movement_variance` is the positive Gaussian step variance in latent bins squared per time bin. The continuous transition weights are proportional to `exp(-distance² / (2 * movement_variance))` and normalized over destination bins. On a multidimensional grid each axis can have its own variance.
+
+Earlier versions interpreted the same argument as a kernel width. To reproduce an earlier fit from a script, configuration or table, use `movement_variance = old_width**2 / 2` for each value. The default changed from 1 to 0.5 and the broad simulation setting from 30 to 450. Saved model objects convert their stored movement parameters when loaded. Explicit arguments passed to those objects use the new units. This conversion applies only to the built-in latent random walk.

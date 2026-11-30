@@ -1,6 +1,6 @@
 """Poor Man's Gaussian Process Latent Variable Model (GPLVM)."""
 
-__version__ = "0.1.0" 
+__version__ = "0.2.0"
 
 # Import specific classes for convenience
 from poor_man_gplvm.core import (

@@ -42,7 +42,7 @@ class ExperimentConfig:
     n_neuron: int = 100
     n_time: int = 10_000
     n_latent_bin: int = 100
-    movement_variance: float = 1.0
+    movement_variance: float = 0.5
     tuning_lengthscale: float = 10.0
     simulation_seed: int = 103
     generative_param_seed: int = 123

@@ -28,6 +28,14 @@ def rbf_kernel_multi_d(x,y,ls,var):
 
 
 @jit
+def gaussian_step_kernel(x, y, variance):
+    """Unnormalized Gaussian step on grid coordinates, variance in bins squared."""
+    distance_sq = jnp.sum(jnp.square(x - y))
+    log_weight = -distance_sq / (2.0 * jnp.where(variance > 0, variance, jnp.nan))
+    return jnp.exp(log_weight), log_weight
+
+
+@jit
 def discrete_transition_kernel(x,y,trans_mat):
     val= trans_mat[x,y]
     log_val = get_log(val)
@@ -40,7 +48,7 @@ def uniform_kernel(x,y,n_tuning_state):
     return val,log_val
 
 @jit
-def create_transition_prob_1d(possible_latent_bin,possible_dynamics,movement_variance=1,p_move_to_jump=0.01,p_jump_to_move=0.01,custom_kernel=None):
+def create_transition_prob_1d(possible_latent_bin,possible_dynamics,movement_variance=0.5,p_move_to_jump=0.01,p_jump_to_move=0.01,custom_kernel=None):
     '''
     create the transition probability matrix for 1d latent and dynamics;
     this is done at the beginning of the fit; so the hyperparams can be selected easily
@@ -53,9 +61,9 @@ def create_transition_prob_1d(possible_latent_bin,possible_dynamics,movement_var
     log_latent_transition_kernel_l=[]
     n_latent_bin = len(possible_latent_bin)
     if custom_kernel is None:
-        latent_transition_kernel_func_l = [rbf_kernel,uniform_kernel]
+        latent_transition_kernel_func_l = [gaussian_step_kernel,uniform_kernel]
         latent_transition_kernel_args_l = [
-            [movement_variance,1.],
+            [movement_variance],
             [n_latent_bin]
     ]
     else:
@@ -156,7 +164,7 @@ def create_transition_prob_from_transmat_list(possible_latent_bin, transmat_list
 
 
 @jit
-def create_transition_prob_latent_1d(possible_latent_bin, movement_variance=1.,custom_kernel=None):
+def create_transition_prob_latent_1d(possible_latent_bin, movement_variance=0.5,custom_kernel=None):
     '''
     create the transition probability matrix for 1d latent only (no dynamics);
     this is simplified version of create_transition_prob_1d for latent-only models
@@ -168,7 +176,7 @@ def create_transition_prob_latent_1d(possible_latent_bin, movement_variance=1.,c
     # Use RBF kernel for smooth transitions
     if custom_kernel is None:
         latent_transition_kernel, log_latent_transition_kernel = vmap(
-        vmap(lambda x,y: rbf_kernel(x, y, movement_variance, 1.), 
+        vmap(lambda x,y: gaussian_step_kernel(x, y, movement_variance),
              in_axes=(0,None), out_axes=0),
         out_axes=1, in_axes=(None,0)
         )(possible_latent_bin, possible_latent_bin)
@@ -186,12 +194,12 @@ def create_transition_prob_latent_1d(possible_latent_bin, movement_variance=1.,c
     return latent_transition_kernel, log_latent_transition_kernel
 
 
-def create_transition_prob_latent_nd(grid_shape, movement_variance=1., custom_kernel=None):
+def create_transition_prob_latent_nd(grid_shape, movement_variance=0.5, custom_kernel=None):
     '''
     Kronecker-product ND transition kernel from per-dim 1D RBF kernels.
 
     grid_shape: tuple, e.g. (n_x, n_y)
-    movement_variance: scalar (same for all dims) or array-like (per dim)
+    movement_variance: positive Gaussian step variance in bins squared, scalar (same for all dims) or array-like (per dim)
     custom_kernel: if provided, (n_flat, n_flat) matrix used directly (skips Kronecker)
 
     Returns same as create_transition_prob_latent_1d:
@@ -228,7 +236,7 @@ def create_transition_prob_latent_nd(grid_shape, movement_variance=1., custom_ke
     return latent_transition_kernel, log_latent_transition_kernel
 
 
-def create_transition_prob_nd(grid_shape, possible_dynamics, movement_variance=1.,
+def create_transition_prob_nd(grid_shape, possible_dynamics, movement_variance=0.5,
                               p_move_to_jump=0.01, p_jump_to_move=0.01, custom_kernel=None):
     '''
     ND version of create_transition_prob_1d (jump model).
@@ -237,7 +245,7 @@ def create_transition_prob_nd(grid_shape, possible_dynamics, movement_variance=1
 
     grid_shape: tuple, e.g. (n_x, n_y)
     possible_dynamics: array, e.g. arange(2)
-    movement_variance: scalar or per-dim array
+    movement_variance: positive Gaussian step variance in bins squared, scalar or per-dim array
     custom_kernel: (n_flat, n_flat) matrix for continuous dynamics, or None
 
     Returns same 4-tuple as create_transition_prob_1d.

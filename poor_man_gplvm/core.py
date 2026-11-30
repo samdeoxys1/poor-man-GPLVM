@@ -27,7 +27,7 @@ to model non jump can use the transition matrix
 at each EM iteration, create the transition matrix based on the hyperparams;
 fix lenscale, so eigenvalue and eigenvectors are fixed; but allow a latent mask in decoder such that i can do downsampled test lml for model selection;
 
-Notice for tuning_lengthscale and movement_variance, their values divided by n_latent_bin are the effective values; 
+For a fixed latent extent, tuning length scales with grid resolution and movement variance with its square.
 Currently smoothness penalty for bspline is only supposed for Poisson models
 
 ma_neuron can either be n_neuron, or n_time x n_neuron, which is useful for subselecting samples
@@ -66,17 +66,33 @@ def generate_basis(lengthscale,n_latent_bin,explained_variance_threshold_basis =
     return tuning_basis
 
 
-class AbstractGPLVM1D(ABC):
+class _MovementVarianceState:
+    """Restore the variance units used by the continuous transition kernel."""
+
+    def __setstate__(self, state):
+        self.__dict__.update(state)
+        if "movement_variance_units" not in state:
+            for name in ("movement_variance", "movement_variance_per_dim"):
+                if name in state:
+                    width = np.asarray(state[name], dtype=float)
+                    setattr(self, name, np.square(width) / 2.0)
+            self.movement_variance_units = "bins_squared"
+        elif state["movement_variance_units"] != "bins_squared":
+            raise ValueError(f"Unknown movement variance units: {state['movement_variance_units']!r}")
+
+
+class AbstractGPLVM1D(_MovementVarianceState, ABC):
     """GPLVM with smooth 1d latent (no dynamics).
     The latent governs firing rate with smooth temporal transitions.
     """
     
     def __init__(self, n_neuron, n_latent_bin=100, tuning_lengthscale=5., param_prior_std=1.,
-                 movement_variance=1., explained_variance_threshold_basis=0.999,
+                 movement_variance=0.5, explained_variance_threshold_basis=0.999,
                  rng_init_int=123, w_init_variance=1., w_init_mean=0.,basis_type='rbf',custom_tuning_kernel=None,custom_transition_kernel=None,smoothness_penalty=0.):
         self.n_latent_bin = n_latent_bin
         self.tuning_lengthscale = tuning_lengthscale
         self.param_prior_std = param_prior_std
+        self.movement_variance_units = "bins_squared"
         self.movement_variance = movement_variance
         self.explained_variance_threshold_basis = explained_variance_threshold_basis
         self.rng_init_int = rng_init_int
@@ -266,7 +282,7 @@ class AbstractGPLVM1D(ABC):
         }
         return decoding_res
 
-    def sample_latent(self, T, key=jax.random.PRNGKey(0), movement_variance=1, init_latent=None):
+    def sample_latent(self, T, key=jax.random.PRNGKey(0), movement_variance=0.5, init_latent=None):
         if hasattr(self,'custom_transition_kernel'): # check for attribute for backward compatibility
             custom_transition_kernel_ = self.custom_transition_kernel
         else:
@@ -453,13 +469,13 @@ class AbstractGPLVM1D(ABC):
         return self
 
 
-class AbstractGPLVMJump1D(ABC):
+class AbstractGPLVMJump1D(_MovementVarianceState, ABC):
     """GPLVM with smooth 1d latent + jumps.
     The latent governs firing rate; the dynamics governs the transition probabilities between the latent states;
     """
     
     def __init__(self,n_neuron, n_latent_bin = 100, tuning_lengthscale=1.,param_prior_std=1.,
-                 movement_variance=1.,
+                 movement_variance=0.5,
                  explained_variance_threshold_basis=0.999,
                  rng_init_int = 123,
                  w_init_variance=1.,
@@ -474,6 +490,7 @@ class AbstractGPLVMJump1D(ABC):
         self.n_latent_bin = n_latent_bin
         self.tuning_lengthscale = tuning_lengthscale
         self.param_prior_std = param_prior_std
+        self.movement_variance_units = "bins_squared"
         self.movement_variance = movement_variance
         self.p_move_to_jump = p_move_to_jump
         self.p_jump_to_move = p_jump_to_move
@@ -709,7 +726,7 @@ class AbstractGPLVMJump1D(ABC):
                         }
         return decoding_res
 
-    def sample_latent(self,T,key=jax.random.PRNGKey(0),movement_variance=1,p_move_to_jump=0.01,p_jump_to_move=0.01,
+    def sample_latent(self,T,key=jax.random.PRNGKey(0),movement_variance=0.5,p_move_to_jump=0.01,p_jump_to_move=0.01,
                       init_dynamics=None,init_latent=None):
         
         latent_transition_kernel_l,log_latent_transition_kernel_l,dynamics_transition_kernel,log_dynamics_transition_kernel = gpk.create_transition_prob_1d(self.possible_latent_bin,self.possible_dynamics,movement_variance,p_move_to_jump,p_jump_to_move)
@@ -973,7 +990,7 @@ class PoissonGPLVMJump1D(AbstractGPLVMJump1D):
     
     def __setstate__(self, state):
         """Custom unpickling - restore state, JIT function will be recreated in fit_em"""
-        self.__dict__.update(state)
+        super().__setstate__(state)
         d = object.__getattribute__(self, "__dict__")
 
         d.setdefault("legacy_fourth_root", True)
@@ -1175,7 +1192,7 @@ class PoissonGPLVM1D(AbstractGPLVM1D):
     
     def __setstate__(self, state):
         """Custom unpickling - restore state, JIT function will be recreated in fit_em"""
-        self.__dict__.update(state)
+        super().__setstate__(state)
         d = object.__getattribute__(self, "__dict__")
 
         d.setdefault("legacy_fourth_root", True)
