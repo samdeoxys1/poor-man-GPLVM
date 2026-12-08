@@ -73,6 +73,20 @@ def smooth_position(log_likelihood, starts, kx, ky, initial):
     return smoothed, log_scales.sum()
 
 
+def decode_position_rates(counts, rate, axes, starts, prior):
+    """Decode position with fixed firing rates, including across new time bins."""
+    kx, ky, initial = (jnp.asarray(a, dtype=jnp.float32) for a in prior.log_discrete(axes))
+    counts = jnp.asarray(counts, dtype=jnp.float32)
+    rate = jnp.asarray(rate, dtype=jnp.float32)
+    log_rate = jnp.log(jnp.maximum(rate, 1e-30))
+    log_likelihood = counts @ log_rate.T - rate.sum(axis=1)
+    posterior, evidence = smooth_position(
+        log_likelihood.reshape((-1, *tuple(map(len, axes)))), jnp.asarray(starts), kx, ky, initial
+    )
+    constant = jax.scipy.special.gammaln(counts + 1).sum()
+    return np.asarray(posterior.reshape((len(counts), -1))), float(evidence - constant)
+
+
 def tracked_statistics(coordinates, axes, counts):
     """Accumulate the first map update from spatial bins of measured positions."""
     indices = []
