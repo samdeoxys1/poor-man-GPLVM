@@ -137,12 +137,16 @@ def fit_position(
     tuning_width, coefficient_std=1.0, n_iterations=20, m_steps=200,
     seed=0, progress=None, emission="softplus",
     gp_variance=0.1, gp_nugget=1.0, gp_l1=1.0,
+    start_coefficients=None, checkpoint=None,
 ):
     """Fit the single-regime model with the existing Poisson M-step.
 
     Positions and tuning_width use the same physical units as the grid centers.
     Starts identify the first sample and the first sample after each time gap.
     The returned posterior uses C-order flattening of (x, y) bins.
+    Warm starts initialize the fit from the given tuning coefficients and their
+    latent posterior. A checkpoint callback receives the iteration, coefficients,
+    and rates. For warm starts it also receives iteration zero, before any update.
     """
     if counts.ndim != 2 or coordinates.shape != (len(counts), 2):
         raise ValueError("Expected a count matrix and one x/y pair per time bin.")
@@ -166,19 +170,17 @@ def fit_position(
     kx, ky, initial = (jnp.asarray(x, dtype=jnp.float32) for x in prior.log_discrete(axes))
     starts = jnp.asarray(starts, dtype=bool)
     observations = jnp.asarray(counts, dtype=jnp.float32)
-    coefficients = initial_coefficients(counts, basis, seed, emission)
+    if start_coefficients is None:
+        coefficients = initial_coefficients(counts, basis, seed, emission)
+    else:
+        coefficients = jnp.asarray(start_coefficients, dtype=jnp.float32)
+        if coefficients.shape != (basis.shape[1], observations.shape[1]):
+            raise ValueError("Warm-start coefficients must match the tuning basis and cells.")
     optimize, initialize_optimizer = tuning.make_adam_runner(
         objective, step_size=0.03, maxiter=max(m_steps, 6), tol=0.0,
     )
     optimizer_state = initialize_optimizer(coefficients)
-    spikes, occupancy = tracked_statistics(coordinates, axes, counts)
-    factorial = jax.scipy.special.gammaln(observations + 1).sum()
-    history = []
-    for iteration in range(1, n_iterations + 1):
-        begin = time.monotonic()
-        result = optimize(coefficients, optimizer_state, hyperparameters, basis, spikes, occupancy)
-        coefficients = result["params"]
-        optimizer_state = result["opt_state"]
+    def infer(coefficients):
         if emission == "softplus":
             rate = tuning.get_tuning_softplus(coefficients, basis)
             log_rate = jnp.log(jnp.maximum(rate, 1e-30))
@@ -189,7 +191,25 @@ def fit_position(
         posterior, evidence = smooth_position(
             log_likelihood.reshape((-1, *shape)), starts, kx, ky, initial
         )
-        posterior = posterior.reshape((len(counts), -1))
+        return rate, posterior.reshape((len(counts), -1)), evidence
+
+    if start_coefficients is None:
+        spikes, occupancy = tracked_statistics(coordinates, axes, counts)
+    else:
+        rate, posterior, _ = infer(coefficients)
+        if checkpoint:
+            checkpoint(0, coefficients, rate)
+        spikes, occupancy = tuning.get_statistics(jnp.log(posterior), observations)
+    factorial = jax.scipy.special.gammaln(observations + 1).sum()
+    history = []
+    for iteration in range(1, n_iterations + 1):
+        begin = time.monotonic()
+        result = optimize(coefficients, optimizer_state, hyperparameters, basis, spikes, occupancy)
+        coefficients = result["params"]
+        optimizer_state = result["opt_state"]
+        rate, posterior, evidence = infer(coefficients)
+        if checkpoint:
+            checkpoint(iteration, coefficients, rate)
         evidence = float(evidence - factorial)
         if not np.isfinite(evidence):
             raise FloatingPointError(f"Nonfinite likelihood at outer iteration {iteration}.")
