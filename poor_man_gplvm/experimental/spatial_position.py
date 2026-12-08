@@ -86,19 +86,43 @@ def tracked_statistics(coordinates, axes, counts):
     return jnp.asarray(spikes), jnp.asarray(np.bincount(occupancy_bins, minlength=n_states))
 
 
-def initial_coefficients(counts, basis, seed):
+def gp_log_rate_basis(axes, width, variance, nugget):
+    """LMT-style GP interpolation at the grid centers with a separate bias."""
+    states = np.stack(np.meshgrid(*axes, indexing="ij"), axis=-1).reshape(-1, 2)
+    squared_distance = ((states[:, None] - states[None, :]) ** 2).sum(axis=2)
+    kernel = variance * np.exp(-0.5 * squared_distance / width**2)
+    covariance = kernel + variance * nugget * np.eye(len(states))
+    precision = np.linalg.solve(covariance, np.eye(len(states)))
+    interpolation = kernel @ precision
+    interpolation -= interpolation.mean(axis=1, keepdims=True)
+    return (jnp.asarray(np.column_stack((np.ones(len(states)), interpolation)), dtype=jnp.float32),
+            jnp.asarray(precision, dtype=jnp.float32))
+
+
+def gp_log_rate_objective(coefficients, penalties, basis, spikes, occupancy):
+    log_rate = basis @ coefficients
+    neg_log_likelihood = (occupancy[:, None] * jnp.exp(log_rate) - spikes * log_rate).sum()
+    mapped = coefficients[1:] - coefficients[1:].mean(axis=0)
+    quadratic = 0.5 * (mapped * (penalties["precision"] @ mapped)).sum()
+    sparse = penalties["l1"] * jnp.abs(mapped).sum()
+    return neg_log_likelihood + quadratic + sparse
+
+
+def initial_coefficients(counts, basis, seed, emission):
     """Initialize the bias from mean spike counts and break exact map symmetry."""
     rng = np.random.default_rng(seed)
     coefficient_shape = (basis.shape[1], counts.shape[1])
     coefficients = rng.normal(scale=0.01, size=coefficient_shape).astype(np.float32)
-    coefficients[0] = np.log(np.expm1(np.maximum(counts.mean(axis=0), 1e-5)))
+    mean_rate = np.maximum(counts.mean(axis=0), 1e-5)
+    coefficients[0] = np.log(np.expm1(mean_rate) if emission == "softplus" else mean_rate)
     return jnp.asarray(coefficients)
 
 
 def fit_position(
     counts, coordinates, axes, starts, prior, *,
     tuning_width, coefficient_std=1.0, n_iterations=20, m_steps=200,
-    seed=0, progress=None,
+    seed=0, progress=None, emission="softplus",
+    gp_variance=0.1, gp_nugget=1.0, gp_l1=1.0,
 ):
     """Fit the single-regime model with the existing Poisson M-step.
 
@@ -114,17 +138,25 @@ def fit_position(
         raise ValueError("Fit widths and iteration budgets must be positive.")
     shape = tuple(len(axis) for axis in axes)
     stride = np.array([np.median(np.diff(axis)) for axis in axes])
-    # The existing RBF uses exp(-d² / width²); tuning_width is the GP sigma.
-    basis = generate_basis_nd(np.sqrt(2) * tuning_width / stride, shape)
+    if emission == "softplus":
+        # The existing RBF uses exp(-d² / width²); tuning_width is the GP sigma.
+        basis = generate_basis_nd(np.sqrt(2) * tuning_width / stride, shape)
+        objective = tuning.poisson_m_step_objective
+        hyperparameters = {"param_prior_std": coefficient_std}
+    elif emission == "gp-log-rate":
+        basis, precision = gp_log_rate_basis(axes, tuning_width, gp_variance, gp_nugget)
+        objective = gp_log_rate_objective
+        hyperparameters = {"precision": precision, "l1": gp_l1}
+    else:
+        raise ValueError(f"Unknown emission: {emission!r}.")
     kx, ky, initial = (jnp.asarray(x, dtype=jnp.float32) for x in prior.log_discrete(axes))
     starts = jnp.asarray(starts, dtype=bool)
     observations = jnp.asarray(counts, dtype=jnp.float32)
-    coefficients = initial_coefficients(counts, basis, seed)
+    coefficients = initial_coefficients(counts, basis, seed, emission)
     optimize, initialize_optimizer = tuning.make_adam_runner(
-        tuning.poisson_m_step_objective, step_size=0.03, maxiter=max(m_steps, 6), tol=0.0,
+        objective, step_size=0.03, maxiter=max(m_steps, 6), tol=0.0,
     )
     optimizer_state = initialize_optimizer(coefficients)
-    hyperparameters = {"param_prior_std": coefficient_std}
     spikes, occupancy = tracked_statistics(coordinates, axes, counts)
     factorial = jax.scipy.special.gammaln(observations + 1).sum()
     history = []
@@ -133,8 +165,13 @@ def fit_position(
         result = optimize(coefficients, optimizer_state, hyperparameters, basis, spikes, occupancy)
         coefficients = result["params"]
         optimizer_state = result["opt_state"]
-        rate = tuning.get_tuning_softplus(coefficients, basis)
-        log_likelihood = observations @ jnp.log(jnp.maximum(rate, 1e-30)).T - rate.sum(axis=1)
+        if emission == "softplus":
+            rate = tuning.get_tuning_softplus(coefficients, basis)
+            log_rate = jnp.log(jnp.maximum(rate, 1e-30))
+        else:
+            log_rate = basis @ coefficients
+            rate = jnp.exp(log_rate)
+        log_likelihood = observations @ log_rate.T - rate.sum(axis=1)
         posterior, evidence = smooth_position(
             log_likelihood.reshape((-1, *shape)), starts, kx, ky, initial
         )
