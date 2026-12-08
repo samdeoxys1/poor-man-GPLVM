@@ -46,3 +46,21 @@ def test_extreme_spike_evidence_retains_finite_posteriors():
     )
     assert np.isfinite(evidence)
     np.testing.assert_allclose(posterior.sum(axis=(1, 2)), np.ones(4), atol=1e-4)
+
+
+def test_spatial_gp_map_fit_and_fixed_rate_decode():
+    from poor_man_gplvm.experimental.spatial_position import decode_position_rates, fit_position
+
+    axes = (np.array([-0.4, 0.0, 0.4]), np.array([-0.2, 0.2]))
+    tracked = np.array([[-0.4, -0.2], [0.0, 0.2], [0.4, 0.2], [0.4, 0.2]])
+    counts = np.array([[2, 0], [1, 2], [0, 1], [0, 2]], dtype=np.uint8)
+    starts = np.array([True, False, False, False])
+    prior = PositionPrior(0.2)
+    posterior, rate, evidence = fit_position(
+        counts, tracked, axes, starts, prior, tuning_width=0.25, n_iterations=2,
+        m_steps=12, emission="gp-log-rate",
+    )
+    decoded, log_evidence = decode_position_rates(counts, rate, axes, starts, prior)
+    np.testing.assert_allclose(posterior.sum(axis=1), np.ones(len(counts)), atol=1e-6)
+    np.testing.assert_allclose(posterior, decoded, atol=1e-6)
+    np.testing.assert_allclose(log_evidence, evidence[-1], atol=1e-5)
