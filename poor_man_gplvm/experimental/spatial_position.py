@@ -14,22 +14,23 @@ from ..core_2d import generate_basis_nd
 
 @dataclass(frozen=True)
 class PositionPrior:
-    innovation_sd: float
+    innovation_sd: float | tuple[float, float]
     persistence: float = 1.0
     center: tuple[float, float] = (0.0, 0.0)
     initial_sd: float | None = None
 
     def discrete(self, axes):
         """Return source-by-destination transitions and a distribution at segment starts."""
-        if self.innovation_sd <= 0 or not 0 <= self.persistence <= 1:
+        innovation = np.broadcast_to(self.innovation_sd, (2,))
+        if np.any(innovation <= 0) or not 0 <= self.persistence <= 1:
             raise ValueError("Invalid Gaussian position prior.")
         if self.initial_sd is not None and self.initial_sd <= 0:
             raise ValueError("Initial standard deviation must be positive.")
         transitions = []
         initial = []
-        for axis, center in zip(axes, self.center):
+        for axis, center, step_sd in zip(axes, self.center, innovation):
             mean = center + self.persistence * (axis - center)
-            residual = (axis[None, :] - mean[:, None]) / self.innovation_sd
+            residual = (axis[None, :] - mean[:, None]) / step_sd
             transitions.append(softmax(-0.5 * residual**2, axis=1))
             if self.initial_sd is None:
                 initial.append(np.ones(len(axis)) / len(axis))
