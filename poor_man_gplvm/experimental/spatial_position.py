@@ -6,7 +6,7 @@ import time
 import jax
 import jax.numpy as jnp
 import numpy as np
-from scipy.special import softmax
+from scipy.special import log_softmax
 
 from .. import fit_tuning_helper as tuning
 from ..core_2d import generate_basis_nd
@@ -19,8 +19,8 @@ class PositionPrior:
     center: tuple[float, float] = (0.0, 0.0)
     initial_sd: float | None = None
 
-    def discrete(self, axes):
-        """Return source-by-destination transitions and a distribution at segment starts."""
+    def log_discrete(self, axes):
+        """Return log transition matrices and a log distribution at segment starts."""
         innovation = np.broadcast_to(self.innovation_sd, (2,))
         if np.any(innovation <= 0) or not 0 <= self.persistence <= 1:
             raise ValueError("Invalid Gaussian position prior.")
@@ -31,42 +31,44 @@ class PositionPrior:
         for axis, center, step_sd in zip(axes, self.center, innovation):
             mean = center + self.persistence * (axis - center)
             residual = (axis[None, :] - mean[:, None]) / step_sd
-            transitions.append(softmax(-0.5 * residual**2, axis=1))
+            transitions.append(log_softmax(-0.5 * residual**2, axis=1))
             if self.initial_sd is None:
-                initial.append(np.ones(len(axis)) / len(axis))
+                initial.append(np.full(len(axis), -np.log(len(axis))))
             else:
-                initial.append(softmax(-0.5 * ((axis - center) / self.initial_sd) ** 2))
-        return (*transitions, np.outer(*initial))
+                initial.append(log_softmax(-0.5 * ((axis - center) / self.initial_sd) ** 2))
+        return (*transitions, np.add.outer(*initial))
+
+
+def project_log_weights(weights, kx, ky):
+    """Move unnormalized log weights from source to destination grid cells."""
+    x = jax.scipy.special.logsumexp(weights[:, None, :] + kx[:, :, None], axis=0)
+    return jax.scipy.special.logsumexp(x[:, :, None] + ky[None, :, :], axis=1)
 
 
 @jax.jit
 def smooth_position(log_likelihood, starts, kx, ky, initial):
-    """Forward–backward over independent rectangular grids, resetting at gaps."""
+    """Forward–backward in log space, resetting at gaps."""
     def forward(previous, inputs):
         observation, restart = inputs
-        predicted = kx.T @ previous @ ky
+        predicted = project_log_weights(previous, kx, ky)
         predicted = jnp.where(restart, initial, predicted)
-        # Scale by the best emission with nonzero prior mass.
-        log_joint = observation + jnp.log(predicted)
-        log_scale = jax.scipy.special.logsumexp(log_joint)
-        filtered = jnp.exp(log_joint - log_scale)
+        joint = observation + predicted
+        log_scale = jax.scipy.special.logsumexp(joint)
+        filtered = joint - log_scale
         return filtered, (filtered, log_scale)
 
     def backward(carry, inputs):
         next_beta, next_observation, next_restarts = carry
         filtered, observation, restart = inputs
-        log_weight = next_observation + jnp.log(next_beta)
-        max_weight = jnp.max(log_weight)
-        weight = jnp.exp(log_weight - max_weight)
-        beta = kx @ weight @ ky.T
-        beta = jnp.where(next_restarts, jnp.ones_like(beta), beta)
-        beta /= jnp.max(beta)
-        smoothed = beta * filtered
-        smoothed /= smoothed.sum()
+        beta = project_log_weights(next_beta + next_observation, kx.T, ky.T)
+        beta = jnp.where(next_restarts, jnp.zeros_like(beta), beta)
+        beta -= jnp.max(beta)
+        joint = beta + filtered
+        smoothed = jnp.exp(joint - jax.scipy.special.logsumexp(joint))
         return (beta, observation, restart), smoothed
 
     _, (filtered, log_scales) = jax.lax.scan(forward, initial, (log_likelihood, starts))
-    tail = (jnp.ones_like(initial), jnp.zeros_like(initial), jnp.array(True))
+    tail = (jnp.zeros_like(initial), jnp.zeros_like(initial), jnp.array(True))
     _, smoothed = jax.lax.scan(backward, tail, (filtered, log_likelihood, starts), reverse=True)
     return smoothed, log_scales.sum()
 
@@ -114,7 +116,7 @@ def fit_position(
     stride = np.array([np.median(np.diff(axis)) for axis in axes])
     # The existing RBF uses exp(-d² / width²); tuning_width is the GP sigma.
     basis = generate_basis_nd(np.sqrt(2) * tuning_width / stride, shape)
-    kx, ky, initial = (jnp.asarray(x, dtype=jnp.float32) for x in prior.discrete(axes))
+    kx, ky, initial = (jnp.asarray(x, dtype=jnp.float32) for x in prior.log_discrete(axes))
     starts = jnp.asarray(starts, dtype=bool)
     observations = jnp.asarray(counts, dtype=jnp.float32)
     coefficients = initial_coefficients(counts, basis, seed)
